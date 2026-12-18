@@ -1,0 +1,6 @@
+{
+  "name": "Freshikart",
+  "description": "Freshikart delivers fresh vegetables from the farm to your home in Pokaran, Rajasthan.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

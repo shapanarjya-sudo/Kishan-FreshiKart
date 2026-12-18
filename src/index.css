@@ -1,0 +1,124 @@
+@import "tailwindcss";
+
+@theme {
+  --color-brand: #0F6A3C;
+  --color-leaf: #4CAF50;
+  --color-sunrise: #FF8A00;
+  --color-ink: #111111;
+  --font-sans: "Mukta", system-ui, sans-serif;
+  --shadow-card: 0 2px 14px rgba(15, 106, 60, 0.10);
+  --shadow-bar: 0 -4px 18px rgba(15, 106, 60, 0.14);
+}
+
+:root {
+  --brand: #0f6a3c;
+  --leaf: #4caf50;
+  --sunrise: #ff8a00;
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+html,
+body {
+  background: #ffffff;
+  color: #111111;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior-y: none;
+}
+
+body {
+  font-family: "Mukta", system-ui, sans-serif;
+  min-height: 100dvh;
+}
+
+*:focus-visible {
+  outline: 2px solid #0f6a3c;
+  outline-offset: 2px;
+}
+
+input,
+textarea,
+select {
+  font-size: 16px;
+}
+
+input[type='number']::-webkit-outer-spin-button,
+input[type='number']::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+input[type='number'] {
+  -moz-appearance: textfield;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+}
+
+.btn-primary {
+  @apply inline-flex items-center justify-center gap-2 rounded-full bg-brand px-6 py-3 text-base font-bold text-white transition active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-40;
+}
+
+.btn-outline {
+  @apply inline-flex items-center justify-center gap-2 rounded-full border-2 border-brand bg-white px-5 py-2.5 text-base font-bold text-brand transition active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-40;
+}
+
+.field {
+  @apply w-full rounded-xl border-2 border-brand/20 bg-white px-4 py-3 text-base text-ink placeholder:text-brand/45 focus:border-brand focus:outline-none;
+}
+
+/* Road dashes used by the delivery-car overlay */
+@keyframes road-scroll {
+  from {
+    background-position-x: 0;
+  }
+  to {
+    background-position-x: -48px;
+  }
+}
+
+.road-dashes {
+  background-image: repeating-linear-gradient(90deg, #ffffff 0 24px, transparent 24px 48px);
+  background-size: 48px 4px;
+  background-repeat: repeat-x;
+  background-position-y: center;
+  animation: road-scroll 0.9s linear infinite;
+}
+
+.road-dashes.fast {
+  animation-duration: 0.18s;
+}
+
+@keyframes skeleton {
+  0%,
+  100% {
+    opacity: 0.5;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.skeleton {
+  @apply rounded-2xl bg-brand/10;
+  animation: skeleton 1.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+.leaflet-container {
+  font-family: inherit;
+}
