@@ -3,9 +3,10 @@
 -- Run this whole file once in Supabase > SQL Editor.
 --
 -- Security model:
---   * Customers, employees and admins sign in with Firebase Phone OTP.
+--   * Customers, employees and admins sign in with Email OTP (Gmail SMTP)
+--     or Google OAuth (via Supabase Auth).
 --   * Every read/write of private data goes through Express /api/* routes
---     that verify the Firebase ID token before using the service-role key.
+--     that verify the HttpOnly signed session cookie before using the service-role key.
 --   * Row Level Security (RLS) is ENABLED on every table.
 --   * Public unauthenticated writes are blocked on EVERY table.
 --   * The ONLY public policy is SELECT on LIVE products (`is_live = true`).
@@ -28,7 +29,7 @@ $$;
 create table if not exists public.profiles (
   id            uuid primary key default gen_random_uuid(),
   firebase_uid  text unique,
-  phone         text not null unique,
+  phone         text unique,
   name          text not null default '',
   email         text,
   address       text,
@@ -41,8 +42,12 @@ create table if not exists public.profiles (
   created_at    timestamptz not null default now(),
   updated_at    timestamptz not null default now()
 );
+alter table public.profiles alter column phone drop not null;
 create index if not exists profiles_role_idx on public.profiles (role);
 create index if not exists profiles_firebase_uid_idx on public.profiles (firebase_uid);
+create unique index if not exists profiles_email_lower_uidx
+  on public.profiles (lower(email))
+  where email is not null;
 
 -- ---------- 2. products ----------
 create table if not exists public.products (
@@ -137,6 +142,19 @@ create table if not exists public.refunds (
 create index if not exists refunds_user_idx on public.refunds (user_id, created_at desc);
 create index if not exists refunds_status_idx on public.refunds (status, created_at desc);
 
+-- ---------- 7. email_otps ----------
+create table if not exists public.email_otps (
+  id            uuid primary key default gen_random_uuid(),
+  email         text not null unique,
+  otp_hash      text not null,
+  expires_at    timestamptz not null,
+  attempts      integer not null default 0 check (attempts between 0 and 5),
+  last_sent_at  timestamptz not null default now(),
+  created_at    timestamptz not null default now()
+);
+create unique index if not exists email_otps_email_lower_uidx on public.email_otps (lower(email));
+create index if not exists email_otps_expires_idx on public.email_otps (expires_at);
+
 -- ---------- updated_at triggers ----------
 do $$
 declare t text;
@@ -157,6 +175,7 @@ alter table public.cart_items     enable row level security;
 alter table public.orders         enable row level security;
 alter table public.notifications  enable row level security;
 alter table public.refunds        enable row level security;
+alter table public.email_otps     enable row level security;
 
 -- Public read ONLY for live products (guests can browse without logging in).
 drop policy if exists "Anyone can read live products" on public.products;
@@ -166,7 +185,8 @@ create policy "Anyone can read live products"
   using (is_live = true);
 
 -- Explicitly deny public/anon/authenticated direct writes to all tables.
--- All mutations and private reads happen exclusively on the server after verifying Firebase ID tokens.
+-- email_otps has zero public policies (accessible only via server service-role key).
+-- All mutations and private reads happen exclusively on the server after verifying the session cookie.
 
 -- ---------- Realtime for live products ----------
 do $$

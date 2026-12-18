@@ -16,6 +16,7 @@ export default function ProfilePage() {
   const toast = useToast();
   const fileRef = useRef<HTMLInputElement>(null);
   const [name, setName] = useState('');
+  const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
   const [address, setAddress] = useState('');
   const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null);
@@ -27,6 +28,7 @@ export default function ProfilePage() {
   useEffect(() => {
     if (!profile) return;
     setName(profile.name);
+    setPhone(profile.phone ? displayPhone(profile.phone) : '');
     setEmail(profile.email ?? '');
     setAddress(profile.address ?? '');
     setCoords(profile.lat !== null && profile.lng !== null ? { lat: profile.lat, lng: profile.lng } : null);
@@ -36,9 +38,17 @@ export default function ProfilePage() {
     setSaving(true);
     setError('');
     try {
+      const payload: Record<string, unknown> = {
+        name,
+        phone: phone.trim() || null,
+        address,
+        lat: coords?.lat ?? null,
+        lng: coords?.lng ?? null,
+      };
+      if (!profile?.email) payload.email = email || null;
       await api('/api/me', {
         method: 'POST',
-        body: { name, email: email || null, address, lat: coords?.lat ?? null, lng: coords?.lng ?? null },
+        body: payload,
       });
       await refresh();
       toast.show('Profile saved');
@@ -70,10 +80,12 @@ export default function ProfilePage() {
     setMapOpen(false);
   }
 
+  const emailLocked = Boolean(profile?.email);
   const dirty =
     !!profile &&
     (name.trim() !== profile.name ||
-      (email.trim() || '') !== (profile.email ?? '') ||
+      phone.trim() !== (profile.phone ? displayPhone(profile.phone) : '') ||
+      (!emailLocked && (email.trim() || '') !== (profile.email ?? '')) ||
       address.trim() !== (profile.address ?? '') ||
       (coords?.lat ?? null) !== profile.lat ||
       (coords?.lng ?? null) !== profile.lng);
@@ -129,13 +141,33 @@ export default function ProfilePage() {
                   <input value={name} onChange={(e) => setName(e.target.value)} className="field" autoComplete="name" />
                 </label>
                 <label className="block">
-                  <span className="mb-1 block text-sm font-bold text-brand">Phone</span>
-                  <input value={displayPhone(profile.phone)} readOnly className="field bg-brand/5 font-bold" />
-                  <span className="mt-1 block text-xs font-semibold text-brand/70">Your phone number is your login, so it cannot be changed here.</span>
+                  <span className="mb-1 block text-sm font-bold text-brand">Email</span>
+                  <input
+                    type="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    readOnly={emailLocked}
+                    placeholder="For live order updates"
+                    className={`field ${emailLocked ? 'bg-brand/5 font-bold' : ''}`}
+                    autoComplete="email"
+                  />
+                  {emailLocked && (
+                    <span className="mt-1 block text-xs font-semibold text-brand/70">
+                      Your email address is your login, so it cannot be changed here.
+                    </span>
+                  )}
                 </label>
                 <label className="block">
-                  <span className="mb-1 block text-sm font-bold text-brand">Email</span>
-                  <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="For live order updates" className="field" autoComplete="email" />
+                  <span className="mb-1 block text-sm font-bold text-brand">Phone</span>
+                  <input
+                    type="tel"
+                    inputMode="tel"
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                    placeholder="10-digit mobile number for delivery"
+                    className="field"
+                    autoComplete="tel"
+                  />
                 </label>
                 <label className="block">
                   <span className="mb-1 block text-sm font-bold text-brand">Address</span>

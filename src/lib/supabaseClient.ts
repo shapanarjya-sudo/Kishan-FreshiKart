@@ -11,7 +11,12 @@ export function getSupabase(): SupabaseClient | null {
   const { supabaseUrl, supabaseAnonKey } = getPublicConfig();
   if (!client || lastUrl !== supabaseUrl || lastKey !== supabaseAnonKey) {
     client = createClient(supabaseUrl, supabaseAnonKey, {
-      auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+      auth: {
+        persistSession: false,
+        autoRefreshToken: false,
+        detectSessionInUrl: false,
+        flowType: 'implicit',
+      },
     });
     lastUrl = supabaseUrl;
     lastKey = supabaseAnonKey;

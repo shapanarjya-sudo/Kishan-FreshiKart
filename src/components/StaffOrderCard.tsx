@@ -34,9 +34,11 @@ export function StaffOrderCard({ order, actions, showProof = true }: Props) {
       </header>
       <div className="mt-3 space-y-1.5 text-base">
         <p className="text-lg font-extrabold text-ink">{order.customer_name}</p>
-        <a href={`tel:${order.phone}`} className="flex items-center gap-2 font-bold text-brand">
-          <Phone size={16} /> {order.phone}
-        </a>
+        {order.phone && (
+          <a href={`tel:${order.phone}`} className="flex items-center gap-2 font-bold text-brand">
+            <Phone size={16} /> {order.phone}
+          </a>
+        )}
         {order.email && (
           <a href={`mailto:${order.email}`} className="flex items-center gap-2 break-all font-semibold text-brand">
             <Mail size={16} className="shrink-0" /> {order.email}

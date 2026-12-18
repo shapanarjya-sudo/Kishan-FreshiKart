@@ -1,9 +1,8 @@
-import { getIdToken } from './phoneAuth';
-
 export class ApiError extends Error {
   constructor(
     public status: number,
     message: string,
+    public retryAfterSeconds?: number,
   ) {
     super(message);
   }
@@ -16,19 +15,17 @@ interface ApiOptions {
 }
 
 export async function api<T>(path: string, options: ApiOptions = {}): Promise<T> {
-  const headers: Record<string, string> = {};
+  const headers: Record<string, string> = {
+    'X-Requested-With': 'fetch',
+  };
   if (options.body !== undefined) headers['Content-Type'] = 'application/json';
-  if (options.auth !== false) {
-    const token = await getIdToken();
-    if (!token) throw new ApiError(401, 'Please log in to continue.');
-    headers.Authorization = `Bearer ${token}`;
-  }
 
   let response: Response;
   try {
     response = await fetch(path, {
       method: options.method ?? 'GET',
       headers,
+      credentials: 'include',
       body: options.body === undefined ? undefined : JSON.stringify(options.body),
       cache: 'no-store',
     });
@@ -38,8 +35,9 @@ export async function api<T>(path: string, options: ApiOptions = {}): Promise<T>
 
   const data: unknown = await response.json().catch(() => ({}));
   if (!response.ok) {
-    const message = (data as { error?: string }).error ?? 'Something went wrong. Please try again.';
-    throw new ApiError(response.status, message);
+    const parsed = data as { error?: string; retryAfterSeconds?: number };
+    const message = parsed.error ?? 'Something went wrong. Please try again.';
+    throw new ApiError(response.status, message, parsed.retryAfterSeconds);
   }
   return data as T;
 }

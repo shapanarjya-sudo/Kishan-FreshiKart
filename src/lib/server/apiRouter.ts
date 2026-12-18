@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import express, { type Router } from 'express';
 import { ALLOWED_IMAGE_TYPES, MAX_IMAGE_BYTES, STATUS_LABEL } from '../constants';
 import { normalizePhone } from '../format';
@@ -14,8 +15,19 @@ import type {
   Refund,
 } from '../types';
 import { isValidGrams, priceForGrams } from '../weight';
-import { loadProfile, requireProfile, verifyToken } from './auth';
+import {
+  assertTrustedOrigin,
+  clearSessionCookie,
+  findOrCreateProfileByEmail,
+  hashOtp,
+  loadProfileById,
+  requireProfile,
+  setSessionCookie,
+  verifyOtpHash,
+  verifySession,
+} from './auth';
 import { sendEmailAddedEmail, sendStatusEmail } from './email';
+import { isOtpMailerConfigured, sendLoginOtpEmail } from './otpMailer';
 import {
   HttpError,
   handle,
@@ -34,6 +46,9 @@ import { parseProduct } from './products';
 import { db } from './supabaseAdmin';
 
 const SESSION_GAP_MS = 10 * 60 * 1000;
+const OTP_EXPIRY_MS = 10 * 60 * 1000;
+const OTP_COOLDOWN_MS = 60 * 1000;
+const OTP_MAX_ATTEMPTS = 5;
 const ORDER_STATUSES: OrderStatus[] = ['placed', 'confirmed', 'packing', 'out_for_delivery', 'delivered', 'cancelled'];
 const ADMIN_TARGETS: OrderStatus[] = ['confirmed', 'packing', 'out_for_delivery', 'cancelled'];
 const EXT_MAP: Record<string, string> = {
@@ -82,33 +97,230 @@ export function createApiRouter(): Router {
     });
   });
 
+  // ---------- Auth (/api/auth/*) ----------
+  router.post(
+    '/auth/send-otp',
+    handle(async (req, res) => {
+      res.setHeader('Cache-Control', 'no-store');
+      assertTrustedOrigin(req);
+      const body = readObj(req);
+      const email = str(body.email, 'Email', 5, 160).toLowerCase();
+      if (!validEmail(email)) {
+        throw new HttpError(400, 'Please enter a valid email address.');
+      }
+
+      if (!isOtpMailerConfigured()) {
+        throw new HttpError(503, 'Email OTP is not configured yet. Please set GMAIL_USER and GMAIL_APP_PASSWORD.');
+      }
+
+      const client = db();
+      const existing = await client
+        .from('email_otps')
+        .select('id, email, last_sent_at')
+        .eq('email', email)
+        .maybeSingle();
+
+      if (existing.error) {
+        console.error('email_otps lookup error', existing.error);
+        throw new HttpError(500, 'Email OTP database table is not ready. Please run the email_otps SQL query in Supabase.');
+      }
+
+      const nowMs = Date.now();
+      if (existing.data?.last_sent_at) {
+        const elapsed = nowMs - new Date(existing.data.last_sent_at as string).getTime();
+        if (elapsed < OTP_COOLDOWN_MS) {
+          const retryAfterSeconds = Math.max(1, Math.ceil((OTP_COOLDOWN_MS - elapsed) / 1000));
+          res.status(429).json({
+            error: `Please wait ${retryAfterSeconds}s before requesting another code.`,
+            retryAfterSeconds,
+          });
+          return;
+        }
+      }
+
+      const otp = String(crypto.randomInt(100000, 1000000));
+      const otpHash = await hashOtp(otp);
+      const nowIso = new Date(nowMs).toISOString();
+      const expiresIso = new Date(nowMs + OTP_EXPIRY_MS).toISOString();
+
+      const saved = existing.data
+        ? await client
+            .from('email_otps')
+            .update({ otp_hash: otpHash, expires_at: expiresIso, attempts: 0, last_sent_at: nowIso })
+            .eq('id', existing.data.id as string)
+            .select('id')
+            .single()
+        : await client
+            .from('email_otps')
+            .insert({ email, otp_hash: otpHash, expires_at: expiresIso, attempts: 0, last_sent_at: nowIso })
+            .select('id')
+            .single();
+
+      if (saved.error || !saved.data) {
+        console.error('email_otps save error', saved.error);
+        throw new HttpError(500, 'Could not generate a verification code. Please try again.');
+      }
+
+      try {
+        await sendLoginOtpEmail(email, otp);
+      } catch (mailError) {
+        console.error('Gmail SMTP send error', mailError);
+        // Roll back cooldown lock on SMTP failure so the user can retry immediately.
+        if (!existing.data) {
+          await client.from('email_otps').delete().eq('id', saved.data.id as string);
+        } else {
+          await client
+            .from('email_otps')
+            .update({ last_sent_at: existing.data.last_sent_at as string })
+            .eq('id', saved.data.id as string);
+        }
+        throw new HttpError(502, 'Could not send OTP email right now. Please check Gmail SMTP settings and try again.');
+      }
+
+      res.json({ ok: true, cooldownSeconds: Math.round(OTP_COOLDOWN_MS / 1000) });
+    }),
+  );
+
+  router.post(
+    '/auth/verify-otp',
+    handle(async (req, res) => {
+      res.setHeader('Cache-Control', 'no-store');
+      assertTrustedOrigin(req);
+      const body = readObj(req);
+      const email = str(body.email, 'Email', 5, 160).toLowerCase();
+      const otp = str(body.otp, 'OTP', 6, 6);
+      if (!validEmail(email)) throw new HttpError(400, 'Please enter a valid email address.');
+      if (!/^\d{6}$/.test(otp)) throw new HttpError(400, 'Enter the 6-digit verification code.');
+
+      const client = db();
+      const found = await client
+        .from('email_otps')
+        .select('id, otp_hash, expires_at, attempts')
+        .eq('email', email)
+        .maybeSingle();
+
+      if (found.error) {
+        console.error('email_otps verify lookup error', found.error);
+        throw new HttpError(500, 'Email OTP database table is not ready. Please run the email_otps SQL query in Supabase.');
+      }
+      if (!found.data) {
+        throw new HttpError(401, 'No active code found for this email. Please request a new OTP.');
+      }
+
+      const row = found.data as { id: string; otp_hash: string; expires_at: string; attempts: number };
+      if (new Date(row.expires_at).getTime() <= Date.now()) {
+        await client.from('email_otps').delete().eq('id', row.id);
+        throw new HttpError(401, 'This OTP has expired. Please request a new one.');
+      }
+      if (row.attempts >= OTP_MAX_ATTEMPTS) {
+        await client.from('email_otps').delete().eq('id', row.id);
+        throw new HttpError(429, 'Too many wrong attempts. Please request a new OTP.');
+      }
+
+      const matches = await verifyOtpHash(otp, row.otp_hash);
+      if (!matches) {
+        const nextAttempts = row.attempts + 1;
+        if (nextAttempts >= OTP_MAX_ATTEMPTS) {
+          await client.from('email_otps').delete().eq('id', row.id);
+          throw new HttpError(429, 'Too many wrong attempts. Please request a new OTP.');
+        }
+        await client.from('email_otps').update({ attempts: nextAttempts }).eq('id', row.id);
+        const remaining = OTP_MAX_ATTEMPTS - nextAttempts;
+        throw new HttpError(401, `Incorrect code. ${remaining} ${remaining === 1 ? 'attempt' : 'attempts'} left.`);
+      }
+
+      // Single-use OTP: delete immediately once verified.
+      await client.from('email_otps').delete().eq('id', row.id);
+
+      const profile = await findOrCreateProfileByEmail(email);
+      await setSessionCookie(res, profile);
+      res.json({ profile, email: profile.email, phone: profile.phone });
+    }),
+  );
+
+  router.post(
+    '/auth/google',
+    handle(async (req, res) => {
+      res.setHeader('Cache-Control', 'no-store');
+      assertTrustedOrigin(req);
+      const body = readObj(req);
+      const accessToken = str(body.access_token, 'Access token', 10, 8192);
+
+      const { data, error } = await db().auth.getUser(accessToken);
+      if (error || !data.user || !data.user.email) {
+        throw new HttpError(401, 'Google sign-in could not be verified. Please try again.');
+      }
+
+      const provider = data.user.app_metadata?.provider;
+      const providers = Array.isArray(data.user.app_metadata?.providers) ? (data.user.app_metadata.providers as string[]) : [];
+      if (provider !== 'google' && !providers.includes('google') && !data.user.email_confirmed_at) {
+        throw new HttpError(401, 'Please verify your Google email address first.');
+      }
+
+      const meta = (data.user.user_metadata ?? {}) as Record<string, unknown>;
+      const fullName =
+        typeof meta.full_name === 'string'
+          ? meta.full_name
+          : typeof meta.name === 'string'
+            ? meta.name
+            : null;
+      const avatarUrl =
+        typeof meta.avatar_url === 'string'
+          ? meta.avatar_url
+          : typeof meta.picture === 'string'
+            ? meta.picture
+            : null;
+
+      const profile = await findOrCreateProfileByEmail(data.user.email, { name: fullName, avatarUrl });
+      await setSessionCookie(res, profile);
+      res.json({ profile, email: profile.email, phone: profile.phone });
+    }),
+  );
+
+  router.post(
+    '/auth/logout',
+    handle(async (req, res) => {
+      res.setHeader('Cache-Control', 'no-store');
+      assertTrustedOrigin(req);
+      clearSessionCookie(res);
+      res.json({ ok: true });
+    }),
+  );
+
   // ---------- Profile (/api/me) ----------
   router.get(
     '/me',
     handle(async (req, res) => {
-      const token = await verifyToken(req);
-      const profile = await loadProfile(token);
-      if (!profile || !profile.name) {
-        res.json({ profile: null, phone: token.phone });
-        return;
+      res.setHeader('Cache-Control', 'no-store');
+      const session = await verifySession(req);
+      const profile = await loadProfileById(session.profileId);
+      if (!profile) {
+        clearSessionCookie(res);
+        throw new HttpError(401, 'Your session has expired. Please log in again.');
       }
       const now = Date.now();
       const lastSeen = profile.last_seen ? new Date(profile.last_seen).getTime() : 0;
       const patch: Record<string, string> = { last_seen: new Date(now).toISOString() };
       if (now - lastSeen > SESSION_GAP_MS) patch.last_login = new Date(now).toISOString();
       const updated = await db().from('profiles').update(patch).eq('id', profile.id).select('*').single();
-      res.json({ profile: (updated.data as Profile | null) ?? profile, phone: token.phone });
+      const current = (updated.data as Profile | null) ?? profile;
+      res.json({ profile: current, email: current.email, phone: current.phone });
     }),
   );
 
   router.post(
     '/me',
     handle(async (req, res) => {
-      const token = await verifyToken(req);
-      const body = readObj(req);
-      const existing = await loadProfile(token);
+      res.setHeader('Cache-Control', 'no-store');
+      assertTrustedOrigin(req);
+      const session = await verifySession(req);
+      const existing = await loadProfileById(session.profileId);
+      if (!existing) throw new HttpError(401, 'Your session has expired. Please log in again.');
 
-      // Strict allowlist: never allow setting or changing `role`, `phone`, `firebase_uid`, or `id`.
+      const body = readObj(req);
+
+      // Strict allowlist: never allow changing `role`, `firebase_uid`, or `id`.
+      // Login `email` cannot be altered once set on the account.
       const patch: Record<string, unknown> = {};
       if (body.name !== undefined) patch.name = str(body.name, 'Name', 2, 60);
       if (body.address !== undefined) patch.address = str(body.address, 'Address', 5, 400, true);
@@ -121,21 +333,20 @@ export function createApiRouter(): Router {
         }
         patch.avatar_url = avatar;
       }
-      if (body.email !== undefined) {
-        const email = optionalStr(body.email, 120);
+      if (body.phone !== undefined) {
+        const rawPhone = optionalStr(body.phone, 20);
+        if (!rawPhone) {
+          patch.phone = null;
+        } else {
+          const normalized = normalizePhone(rawPhone);
+          if (!normalized) throw new HttpError(400, 'Please enter a valid 10-digit mobile number.');
+          patch.phone = normalized;
+        }
+      }
+      if (body.email !== undefined && !existing.email) {
+        const email = optionalStr(body.email, 160)?.toLowerCase() ?? null;
         if (email && !validEmail(email)) throw new HttpError(400, 'Please enter a valid email address.');
         patch.email = email;
-      }
-
-      if (!existing || !existing.name) {
-        if (!patch.name || !patch.address) throw new HttpError(400, 'Name and address are required.');
-        const row = { ...patch, firebase_uid: token.uid, phone: token.phone, role: existing?.role ?? 'customer' };
-        const saved = existing
-          ? await db().from('profiles').update(row).eq('id', existing.id).select('*').single()
-          : await db().from('profiles').insert(row).select('*').single();
-        if (saved.error) throw new HttpError(400, 'Could not save your profile. Please try again.');
-        res.json({ profile: saved.data as Profile });
-        return;
       }
 
       if (Object.keys(patch).length === 0) {
@@ -144,7 +355,12 @@ export function createApiRouter(): Router {
       }
 
       const saved = await db().from('profiles').update(patch).eq('id', existing.id).select('*').single();
-      if (saved.error) throw new HttpError(400, 'Could not save your profile. Please try again.');
+      if (saved.error) {
+        if (saved.error.code === '23505') {
+          throw new HttpError(409, 'This phone number or email is already linked to another account.');
+        }
+        throw new HttpError(400, 'Could not save your profile. Please try again.');
+      }
       res.json({ profile: saved.data as Profile });
     }),
   );
@@ -253,7 +469,7 @@ export function createApiRouter(): Router {
         .insert({
           user_id: profile.id,
           customer_name: profile.name,
-          phone: profile.phone,
+          phone: profile.phone ?? '',
           email: profile.email,
           address: profile.address,
           lat: profile.lat,

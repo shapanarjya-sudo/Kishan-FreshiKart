@@ -3,7 +3,7 @@ export type Role = 'customer' | 'employee' | 'admin';
 export interface Profile {
   id: string;
   firebase_uid: string | null;
-  phone: string;
+  phone: string | null;
   name: string;
   email: string | null;
   address: string | null;

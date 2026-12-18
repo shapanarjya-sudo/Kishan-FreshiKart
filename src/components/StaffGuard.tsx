@@ -26,7 +26,7 @@ export function StaffGuard({ roles, title, children }: Props) {
   if (!signedIn) {
     return (
       <main className="mx-auto min-h-dvh w-full max-w-md bg-white pt-[env(safe-area-inset-top)]">
-        <PhoneLogin onComplete={() => undefined} heading={title} subheading="Log in with your registered mobile number" />
+        <PhoneLogin onComplete={() => undefined} heading={title} subheading="Log in with your registered email address" />
       </main>
     );
   }
@@ -34,8 +34,8 @@ export function StaffGuard({ roles, title, children }: Props) {
   if (!profile || !roles.includes(profile.role)) {
     return (
       <main className="mx-auto flex min-h-dvh w-full max-w-md flex-col items-center justify-center bg-white px-8 text-center">
-        <p className="text-xl font-extrabold text-brand">This number does not have access</p>
-        <p className="mt-1 text-brand/75">Ask the store owner to add your number, then log in again.</p>
+        <p className="text-xl font-extrabold text-brand">This account does not have access</p>
+        <p className="mt-1 text-brand/75">Ask the store owner to grant access to your account, then log in again.</p>
         <Link to="/" className="btn-primary mt-6">
           Go to Freshikart
         </Link>

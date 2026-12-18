@@ -46,7 +46,8 @@ export function normalizePhone(input: string): string | null {
   return `+91${ten}`;
 }
 
-export function displayPhone(e164: string): string {
+export function displayPhone(e164: string | null | undefined): string {
+  if (!e164) return '';
   return e164.startsWith('+91') ? `+91 ${e164.slice(3)}` : e164;
 }
 

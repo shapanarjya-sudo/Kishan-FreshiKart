@@ -46,9 +46,10 @@ async function startServer(): Promise<void> {
     const origin = req.header('origin');
     if (origin && origins.has(origin)) {
       res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization,X-Requested-With');
     }
     if (req.method === 'OPTIONS') {
       res.status(204).end();
@@ -63,6 +64,89 @@ async function startServer(): Promise<void> {
     res.setHeader('Service-Worker-Allowed', '/');
     next();
   });
+
+  // Google OAuth callback bridge (handles both popup in iframe and full-page redirect).
+  const oauthCallbackHtml = `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Signing in to Freshikart...</title>
+    <style>
+      body { margin: 0; font-family: Arial, sans-serif; display: flex; align-items: center; justify-content: center; min-height: 100vh; background: #ffffff; color: #0F6A3C; text-align: center; padding: 24px; }
+      .box { max-width: 340px; }
+      h1 { font-size: 20px; margin: 0 0 8px; }
+      p { font-size: 14px; color: #365947; margin: 0; }
+      a { display: inline-block; margin-top: 16px; color: #0F6A3C; font-weight: 700; }
+    </style>
+  </head>
+  <body>
+    <div class="box">
+      <h1 id="title">Completing sign-in…</h1>
+      <p id="msg">Please wait a moment.</p>
+      <a id="home" href="/" style="display:none;">Back to Freshikart</a>
+    </div>
+    <script>
+      (async function () {
+        var title = document.getElementById('title');
+        var msg = document.getElementById('msg');
+        var home = document.getElementById('home');
+        function showError(text) {
+          title.textContent = 'Sign-in failed';
+          msg.textContent = text;
+          home.style.display = 'inline-block';
+          try {
+            if (window.opener && !window.opener.closed) {
+              window.opener.postMessage({ type: 'OAUTH_AUTH_ERROR', error: text }, window.location.origin);
+            }
+          } catch (e) {}
+        }
+        try {
+          var hash = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+          var query = new URLSearchParams(window.location.search);
+          var err = hash.get('error_description') || query.get('error_description') || hash.get('error') || query.get('error');
+          var token = hash.get('access_token');
+          try { history.replaceState(null, '', '/auth/callback'); } catch (e) {}
+          if (err) {
+            showError(err);
+            return;
+          }
+          if (!token) {
+            showError('Missing Google authentication token. Please try again.');
+            return;
+          }
+          var res = await fetch('/api/auth/google', {
+            method: 'POST',
+            credentials: 'include',
+            headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'fetch' },
+            body: JSON.stringify({ access_token: token })
+          });
+          var data = await res.json().catch(function () { return {}; });
+          if (!res.ok) {
+            showError(data.error || 'Could not complete Google sign-in.');
+            return;
+          }
+          if (window.opener && !window.opener.closed) {
+            window.opener.postMessage({ type: 'OAUTH_AUTH_SUCCESS' }, window.location.origin);
+            window.close();
+            setTimeout(function () { window.location.replace('/'); }, 500);
+          } else {
+            window.location.replace('/');
+          }
+        } catch (e) {
+          showError('Network error while completing sign-in.');
+        }
+      })();
+    </script>
+  </body>
+</html>`;
+
+  const serveOAuthCallback = (_req: express.Request, res: express.Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.type('html').send(oauthCallbackHtml);
+  };
+  app.get('/auth/callback', serveOAuthCallback);
+  app.get('/auth/callback/', serveOAuthCallback);
 
   // API routes
   app.use('/api', createApiRouter());
